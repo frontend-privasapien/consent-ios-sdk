@@ -238,25 +238,51 @@ private struct Message: View {
     }
 }
 
+/// What went wrong, and Try again. A setup mistake lists what to fix instead, for the developer who is setting the app up,
+/// and has no Try again (the web's `ErrorState`).
 private struct ErrorCard: View {
     let state: ConsentState
     let colours: Colours
     let onRetry: () -> Void
 
     var body: some View {
-        VStack(spacing: 16) {
-            Text(state.errorMessage ?? "").foregroundColor(colours.text).multilineTextAlignment(.center)
-            Button(action: onRetry) {
-                Text(state.labels.retry)
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundColor(colours.buttonText)
-                    .padding(.horizontal, 24)
-                    .frame(minHeight: 40)
-                    .background(Capsule().fill(colours.accent))
+        FittingScroll {
+            VStack(spacing: 12) {
+                Text(state.errorTitle ?? "")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundColor(colours.text)
+                    .multilineTextAlignment(.center)
+                Text(state.errorMessage ?? "")
+                    .font(.system(size: 14))
+                    .foregroundColor(colours.muted)
+                    .multilineTextAlignment(.center)
+                if !state.configIssueLines.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(state.configIssueLines, id: \.self) { line in
+                            Text(line).font(.system(size: 12, design: .monospaced)).foregroundColor(colours.error)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(colours.border.opacity(tintOpacity)))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(colours.border, lineWidth: 1))
+                }
+                if state.canRetry {
+                    Button(action: onRetry) {
+                        Text(state.labels.retry)
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundColor(colours.buttonText)
+                            .padding(.horizontal, 24)
+                            .frame(minHeight: 40)
+                            .background(Capsule().fill(colours.accent))
+                    }
+                    .padding(.top, 4)
+                }
             }
+            .frame(maxWidth: .infinity)
+            .padding(24)
         }
-        .frame(maxWidth: .infinity)
-        .padding(24)
     }
 }
 
@@ -265,17 +291,21 @@ private struct ConsentContent: View {
     let state: ConsentState
     let colours: Colours
     let controller: ConsentController
+    @State private var room: CGFloat = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             BackStrip(state: state, colours: colours, controller: controller)
-            FittingScroll {
+            FittingScroll(onRoom: { room = $0 }) {
                 VStack(alignment: .leading, spacing: 8) {
-                    if !state.noticeText.isEmpty {
-                        RichText(blocks: state.noticeText, colours: colours).padding(.bottom, 8)
-                    }
-                    ForEach(state.checkboxes, id: \.side) { box in
-                        CheckboxRow(box: box, autoLabel: state.labels.autoOptIn, colours: colours) { controller.toggleGroup(side: box.side) }
+                    NoticeText(state: state, colours: colours, controller: controller, maxHeight: room - 32).padding(.bottom, 8)
+                    if state.requiresNoticeAck && !state.checkboxes.isEmpty { PreferencesHeading(labels: state.labels, colours: colours) }
+                    if state.isNoticeAckPending {
+                        if !state.checkboxes.isEmpty { ChoicesLocked(labels: state.labels, colours: colours) }
+                    } else {
+                        ForEach(state.checkboxes, id: \.side) { box in
+                            CheckboxRow(box: box, autoLabel: state.labels.autoOptIn, colours: colours) { controller.toggleGroup(side: box.side) }
+                        }
                     }
                     if !state.consentText.isEmpty {
                         RichText(blocks: state.consentText, colours: colours).padding(.top, 8)
@@ -286,9 +316,147 @@ private struct ConsentContent: View {
             }
             SubmitFooter(
                 state: state, colours: colours, controller: controller,
-                blockedHint: state.labels.blockedHint, hintColour: colours.hint
+                blockedHint: state.isNoticeAckPending ? state.labels.noticeAckHint : state.labels.blockedHint, hintColour: colours.hint
             )
         }
+    }
+}
+
+/// The notice's words. When the notice asks to be confirmed they sit in a card of their own, no taller than the screen has
+/// room for: the text scrolls inside it, and the box under it is always in view. The box works once the text has been
+/// scrolled to its end, or at once when it fits (the web's `NoticeCard`).
+private struct NoticeText: View {
+    let state: ConsentState
+    let colours: Colours
+    let controller: ConsentController
+    let maxHeight: CGFloat
+    @State private var textHeight: CGFloat = 0
+    @State private var rowHeight: CGFloat = 0
+    @State private var textBottom: CGFloat = .infinity
+
+    var body: some View {
+        if !state.requiresNoticeAck {
+            if !state.noticeText.isEmpty { RichText(blocks: state.noticeText, colours: colours) }
+        } else {
+            // Heights are worked out here, not left to the layout: a scroll view inside another has no size to fit.
+            let measured = textHeight > 0 && rowHeight > 0 && maxHeight > 0
+            let viewport = measured ? min(textHeight, max(maxHeight, minNoticeHeight) - rowHeight) : max(textHeight, 1)
+            VStack(spacing: 0) {
+                ScrollView {
+                    RichText(blocks: state.noticeText, colours: colours)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                        .background(GeometryReader { text in
+                            Color.clear.preference(key: NoticeFrame.self, value: text.frame(in: .named(noticeSpace)))
+                        })
+                }
+                .coordinateSpace(name: noticeSpace)
+                .frame(height: viewport)
+                .onPreferenceChange(NoticeFrame.self) { frame in
+                    textHeight = frame.height
+                    textBottom = frame.maxY
+                }
+                colours.border.frame(height: 1)
+                NoticeAckRow(state: state, colours: colours, onTick: controller.acknowledgeNotice)
+                    .background(GeometryReader { Color.clear.preference(key: AckRowHeight.self, value: $0.size.height) })
+                    .onPreferenceChange(AckRowHeight.self) { rowHeight = $0 + 1 }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(colours.border, lineWidth: 1))
+            // Not before everything is measured: with no viewport yet, any text would count as read.
+            .onChange(of: measured && textBottom <= viewport + 2) { atEnd in if atEnd { controller.noticeRead() } }
+        }
+    }
+}
+
+/// The notice's card is never squeezed below this, however little room there is (the web's `MIN_FIT_PX`).
+private let minNoticeHeight: CGFloat = 160
+private let noticeSpace = "consent-notice"
+
+private struct NoticeFrame: PreferenceKey {
+    static let defaultValue = CGRect.zero
+    // SwiftUI also hands over the default for views that set nothing, so an empty frame never replaces a measured one.
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        let next = nextValue()
+        if next.height > 0 { value = next }
+    }
+}
+
+private struct AckRowHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+/// "I have read and understood this notice", ticked once. Until the text has been read it is faded, with a line that says why.
+private struct NoticeAckRow: View {
+    let state: ConsentState
+    let colours: Colours
+    let onTick: () -> Void
+
+    var body: some View {
+        let ticked = state.isNoticeAcknowledged
+        let canTick = state.isNoticeRead && !ticked
+        VStack(spacing: 6) {
+            HStack(spacing: 10) {
+                CheckMark(state: ticked ? .on : .off, isAuto: false, colours: colours).opacity(state.isNoticeRead ? 1 : inertOpacity)
+                Text(ticked ? state.labels.noticeAcknowledged : state.labels.noticeAck)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(colours.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { if canTick { onTick() } }
+            .toggleAccessibility(ticked ? .on : .off, locked: !canTick, action: onTick)
+            if !state.isNoticeRead {
+                Text(state.labels.noticeAckScrollHint)
+                    .font(.system(size: 12))
+                    .foregroundColor(colours.muted)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(colours.border.opacity(tintOpacity))
+    }
+}
+
+/// "Your consent preferences" and a rule: the line between the notice and the choices.
+private struct PreferencesHeading: View {
+    let labels: ConsentLabels
+    let colours: Colours
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(labels.preferencesHeading.uppercased())
+                .font(.system(size: 11, weight: .bold)).tracking(0.6).foregroundColor(colours.muted).fixedSize()
+            colours.border.frame(height: 1)
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// Stands where the choices go until the notice is confirmed, and says how to open them (the web's `ConsentLockedPanel`).
+private struct ChoicesLocked: View {
+    let labels: ConsentLabels
+    let colours: Colours
+
+    var body: some View {
+        VStack(spacing: 8) {
+            LockMark(colours: colours).frame(width: 36, height: 36).background(Circle().fill(colours.border.opacity(tintOpacity)))
+            Text(labels.choicesLockedTitle).font(.system(size: 14, weight: .semibold)).foregroundColor(colours.text)
+            Text(labels.choicesLockedText).font(.system(size: 13)).foregroundColor(colours.muted)
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 24)
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(colours.border, style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
     }
 }
 
@@ -526,13 +694,16 @@ private struct PolicyContent: View {
                     } else {
                         RichText(blocks: state.policy.text, colours: colours)
                     }
-                    Text(labels.purposesTitle).font(.system(size: 16, weight: .bold)).foregroundColor(colours.text).padding(.top, 8)
-                    if state.policy.purposes.isEmpty {
-                        Text(labels.purposesEmpty).font(.system(size: 14)).foregroundColor(colours.muted)
-                    }
-                    if !state.policy.purposes.isEmpty {
-                        PurposeLegend(state: state, colours: colours)
-                        PurposeList(state: state, colours: colours, controller: controller)
+                    // The list is what the user is about to choose from, so it waits with the choices.
+                    if !state.isNoticeAckPending {
+                        Text(labels.purposesTitle).font(.system(size: 16, weight: .bold)).foregroundColor(colours.text).padding(.top, 8)
+                        if state.policy.purposes.isEmpty {
+                            Text(labels.purposesEmpty).font(.system(size: 14)).foregroundColor(colours.muted)
+                        }
+                        if !state.policy.purposes.isEmpty {
+                            PurposeLegend(state: state, colours: colours)
+                            PurposeList(state: state, colours: colours, controller: controller)
+                        }
                     }
                     PageLinks(state: state, colours: colours, controller: controller)
                 }
@@ -558,31 +729,38 @@ private struct DetailContent: View {
     let state: ConsentState
     let colours: Colours
     let controller: ConsentController
+    @State private var room: CGFloat = 0
 
     var body: some View {
         let labels = state.labels
+        let top: CGFloat = state.backLabel == nil ? 16 : 0
         VStack(alignment: .leading, spacing: 0) {
             BackStrip(state: state, colours: colours, controller: controller)
-            FittingScroll {
+            FittingScroll(onRoom: { room = $0 }) {
                 VStack(alignment: .leading, spacing: 16) {
-                    if !state.noticeText.isEmpty { RichText(blocks: state.noticeText, colours: colours) }
-                    ForEach(state.blocks, id: \.side) { block in
-                        DetailBlock(
-                            block: block, state: state, colours: colours,
-                            onToggleAll: { controller.toggleGroup(side: block.side) },
-                            onToggle: { controller.togglePurpose(side: block.side, id: $0) },
-                            onFold: { controller.toggleDetailCategory(side: block.side, id: $0) }
-                        )
+                    NoticeText(state: state, colours: colours, controller: controller, maxHeight: room - top - 16)
+                    if state.requiresNoticeAck { PreferencesHeading(labels: labels, colours: colours) }
+                    if state.isNoticeAckPending {
+                        ChoicesLocked(labels: labels, colours: colours)
+                    } else {
+                        ForEach(state.blocks, id: \.side) { block in
+                            DetailBlock(
+                                block: block, state: state, colours: colours,
+                                onToggleAll: { controller.toggleGroup(side: block.side) },
+                                onToggle: { controller.togglePurpose(side: block.side, id: $0) },
+                                onFold: { controller.toggleDetailCategory(side: block.side, id: $0) }
+                            )
+                        }
                     }
                     if !state.consentText.isEmpty { RichText(blocks: state.consentText, colours: colours) }
                     PageLinks(state: state, colours: colours, controller: controller)
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, state.backLabel == nil ? 16 : 0)
+                .padding(.top, top)
             }
             SubmitFooter(
                 state: state, colours: colours, controller: controller,
-                blockedHint: labels.requiredHint, hintColour: colours.muted
+                blockedHint: state.isNoticeAckPending ? labels.noticeAckHint : labels.requiredHint, hintColour: colours.muted
             )
         }
     }
@@ -625,15 +803,23 @@ private struct DetailBlock: View {
                         } else {
                             Spacer().frame(width: 28)
                         }
-                        SwitchRow(state: purpose.state, isAuto: purpose.isAuto, isLocked: purpose.isLocked, isEnabled: purpose.isEnabled, colours: colours, onToggle: { onToggle(purpose.id) }) {
-                            HStack(spacing: 6) {
-                                Text(purpose.name)
-                                    .font(.system(size: 14, weight: purpose.isCategory ? .semibold : .regular))
-                                    .foregroundColor(colours.text)
-                                if purpose.showsAutoTag { AutoOptInTag(text: labels.autoOptIn, colours: colours) }
+                        VStack(alignment: .leading, spacing: 4) {
+                            SwitchRow(state: purpose.state, isAuto: purpose.isAuto, isLocked: purpose.isLocked, isEnabled: purpose.isEnabled, colours: colours, onToggle: { onToggle(purpose.id) }) {
+                                HStack(spacing: 6) {
+                                    Text(purpose.name)
+                                        .font(.system(size: 14, weight: purpose.isCategory ? .semibold : .regular))
+                                        .foregroundColor(colours.text)
+                                    if purpose.showsAutoTag { AutoOptInTag(text: labels.autoOptIn, colours: colours) }
+                                }
+                                if let description = purpose.description_ {
+                                    Text(description).font(.system(size: 12)).foregroundColor(colours.muted)
+                                }
                             }
-                            if let description = purpose.description_ {
-                                Text(description).font(.system(size: 12)).foregroundColor(colours.muted)
+                            // Outside the switch, so its name for a screen reader stays the purpose's own.
+                            if purpose.showsDetails {
+                                PurposeDetail(label: labels.dataElements, values: purpose.dataElements, none: labels.noDataElements, colours: colours)
+                                PurposeDetail(label: labels.channels, values: purpose.channels, none: labels.noChannels, colours: colours)
+                                    .padding(.bottom, 4)
                             }
                         }
                     }
@@ -1106,6 +1292,8 @@ private extension View {
 
 /// A scroll view as tall as its content, up to the room the sheet leaves it: a short notice makes a short sheet.
 private struct FittingScroll<Content: View>: View {
+    /// Told the height the scroll view got, for a card inside it that has to fit.
+    var onRoom: (CGFloat) -> Void = { _ in }
     @ViewBuilder let content: () -> Content
     @State private var height: CGFloat = 0
 
@@ -1115,6 +1303,9 @@ private struct FittingScroll<Content: View>: View {
         }
         .frame(maxHeight: height)
         .onPreferenceChange(ContentHeight.self) { height = $0 }
+        .background(GeometryReader { box in
+            Color.clear.onAppear { onRoom(box.size.height) }.onChange(of: box.size.height) { onRoom($0) }
+        })
     }
 }
 

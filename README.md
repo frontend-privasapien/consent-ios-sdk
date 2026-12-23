@@ -31,6 +31,10 @@ targets: [
 
 The package compiles the SDK's Swift code and downloads its compiled core (about 5 MB) from Privasapien's servers. The core is a static framework, linked into your app, so there is nothing to embed. Xcode checks the download against the checksum in `Package.swift`.
 
+### Beta: 2.3.0-beta.1
+
+For testing V3 relay mode before 3.0.0. Choose **Exact Version** `2.3.0-beta.1` in Xcode, or `.package(url: "https://github.com/frontend-privasapien/consent-ios-sdk", exact: "2.3.0-beta.1")`. It changes `onError` to `onError(error:detail:)`; the rest of this page describes 2.1.0. What is new is in [CHANGELOG.md](CHANGELOG.md).
+
 ## Use
 
 ```swift

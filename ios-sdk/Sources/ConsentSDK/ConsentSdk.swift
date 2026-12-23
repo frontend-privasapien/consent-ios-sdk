@@ -8,6 +8,7 @@ import UIKit
 /// ```
 /// ConsentSdk.shared.initialize(config: config, listener: self)   // once, e.g. when the app starts
 /// ConsentSdk.shared.setUser(user: user)                          // after login (with autoOpen, the flow starts here)
+/// ConsentSdk.shared.setRelaySession(ctx: ctx, cv: cv)            // or, with a V3 relay, this instead of setUser
 /// ConsentSdk.shared.open()                                       // a "Manage consent" tap: always shows the sheet
 /// ConsentSdk.shared.requestOpen()                                // from anywhere: shows only if consent is owed
 /// ConsentSdk.shared.clearUser()                                  // on logout
@@ -58,10 +59,52 @@ public final class ConsentSdk: NSObject {
         controller.setUser(user: user)
     }
 
-    /// On logout: forgets the user and closes the sheet, locked or not.
+    /// Only for apps that use a Consent Relay (V3): a server your organisation runs, so the app holds no app key and no
+    /// customer details. Without a relay, call `setUser` instead.
+    ///
+    /// Passes one fixed session. After login your backend gets it from the relay: `ctx` is its `session_token`, `cv` its
+    /// `session_verifier`. With `autoOpen`, the sheet may open now.
+    ///
+    /// Best for a first test, or when the session is always fresh. It is not renewed: once it expires the user sees an error.
+    /// For a live app use `setRelaySessionProvider`. Keep both codes in memory only.
+    @objc public func setRelaySession(ctx: String, cv: String) {
+        guard let controller else { return notInitialised("setRelaySession") }
+        controller.setRelaySession(ctx: ctx, cv: cv)
+    }
+
+    /// Only for apps that use a Consent Relay (V3): a server your organisation runs, so the app holds no app key and no
+    /// customer details. Without a relay, call `setUser` instead.
+    ///
+    /// Passes a function that gets a session from your backend, so an expired one is renewed without the user noticing.
+    /// Recommended for live apps. Call this once after login. With `autoOpen`, the sheet may open now.
+    ///
+    /// The SDK calls your function before each request to the relay, and once more when the relay says the session has
+    /// expired. With `callback.failure()` the user sees an error with Try again.
+    ///
+    /// ```
+    /// ConsentSdk.shared.setRelaySessionProvider { callback in
+    ///     myBackend.consentSession { session in          // your own call; answer from any thread
+    ///         if let session { callback.success(ctx: session.ctx, cv: session.cv) } else { callback.failure() }
+    ///     }
+    /// }
+    /// ```
+    @objc public func setRelaySessionProvider(_ provider: @escaping (RelaySessionCallback) -> Void) {
+        guard let controller else { return notInitialised("setRelaySessionProvider") }
+        controller.setRelaySessionProvider(provider: SessionProvider(provider))
+    }
+
+    /// On logout: forgets the user (or the relay session) and closes the sheet, locked or not.
     @objc public func clearUser() {
         guard let controller else { return notInitialised("clearUser") }
         controller.clearUser()
+    }
+
+    /// Closes the sheet from your app, even while the user cannot (a decision is owed), or calls off one that is still
+    /// loading. Nothing is recorded and the user stays set, so it can open again. `onClosed` follows; with nothing open,
+    /// this does nothing. A save already on its way still finishes, with its `onSaved` or `onError`.
+    @objc public func close() {
+        guard let controller else { return notInitialised("close") }
+        controller.closeFromHost()
     }
 
     /// For a "Manage consent" tap: always shows the sheet.
@@ -139,18 +182,29 @@ public final class ConsentSdk: NSObject {
 }
 
 public extension ConsentConfig {
-    /// `ConsentConfig` as it was in 2.0, so apps written for it still compile (D62). `continueUrl` and `apiVersion`
-    /// are nil: Redirect to DSR portal only closes the sheet, and the SDK asks the deployment which API it serves.
+    /// Every setting, with everything but `apiBaseUrl` free to leave out.
+    ///
+    /// - On V3, `ConsentConfig(apiBaseUrl: "...", appKey: "...", apiVersion: .v3)` is enough.
+    /// - With a V3 relay, `ConsentConfig(apiBaseUrl: "...")` with the relay's address is enough, and `appKey` must be left out.
+    /// - On V2, or when `apiVersion` is left out and your server may answer V2, also pass `applicationId` and `tenant`.
+    ///
+    /// Swift cannot see Kotlin's default arguments, so the defaults are repeated here (ConsentConfig.kt). Calls written
+    /// for 2.0 and 2.1, which pass more of them, still compile (D62, D70). The order differs from Kotlin's, so that the
+    /// two initializers have different names.
     convenience init(
-        apiBaseUrl: String, appKey: String, applicationId: String, tenant: String, language: String,
-        autoOpen: Bool, skipIfAlreadyConsented: Bool, blockUntilConsented: Bool,
-        readTimeoutMs: Int64, submitTimeoutMs: Int64, logLevel: ConsentLogLevel, logger: ConsentLogger?
+        apiBaseUrl: String, appKey: String = "", applicationId: String = "", tenant: String = "", language: String = "en",
+        autoOpen: Bool = false, skipIfAlreadyConsented: Bool = true, blockUntilConsented: Bool = false,
+        readTimeoutMs: Int64 = 15_000, submitTimeoutMs: Int64 = 30_000, logLevel: ConsentLogLevel = .error,
+        logger: ConsentLogger? = nil, continueUrl: String? = nil, apiVersion: ApiVersion? = nil,
+        headers: [String: String] = [:], enablePriorState: Bool = true, collectionModeId: String? = nil,
+        surfaceTypeId: String? = nil
     ) {
         self.init(
             apiBaseUrl: apiBaseUrl, appKey: appKey, applicationId: applicationId, tenant: tenant, language: language,
             autoOpen: autoOpen, skipIfAlreadyConsented: skipIfAlreadyConsented, blockUntilConsented: blockUntilConsented,
             readTimeoutMs: readTimeoutMs, submitTimeoutMs: submitTimeoutMs, logLevel: logLevel, logger: logger,
-            continueUrl: nil, apiVersion: nil
+            continueUrl: continueUrl, apiVersion: apiVersion, collectionModeId: collectionModeId, surfaceTypeId: surfaceTypeId,
+            headers: headers, enablePriorState: enablePriorState
         )
     }
 }
@@ -162,12 +216,19 @@ private final class PlatformLogger: NSObject, ConsentLogger {
     }
 }
 
+/// A Swift closure as the Kotlin interface.
+private final class SessionProvider: NSObject, RelaySessionProvider {
+    private let ask: (RelaySessionCallback) -> Void
+    init(_ ask: @escaping (RelaySessionCallback) -> Void) { self.ask = ask }
+    func getSession(callback: RelaySessionCallback) { ask(callback) }
+}
+
 /// For `initialize(config:)`. Swift does not see Kotlin's default methods, so each one is written out.
 private final class SilentListener: NSObject, ConsentListener {
     func onSaved(result: ConsentSaved) {}
     func onSkipped(grantedPurposeIds: [String]) {}
     func onClosed() {}
-    func onError(error: ConsentError) {}
+    func onError(error: ConsentError, detail: ConsentErrorDetail) {}
 }
 
 /// The controller's state for SwiftUI. It follows the controller until the sheet goes away.

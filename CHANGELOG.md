@@ -6,6 +6,21 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## v2.3.0-beta.1
+
+A beta, for testing V3 relay mode before 3.0.0. Swift Package Manager does not give it to an app that asks for `from: "2.1.0"`: ask for **Exact Version** `2.3.0-beta.1`.
+
+- **Breaking:** `onError` has a second parameter with the details of the error: `func onError(error: ConsentError, detail: ConsentErrorDetail)`. `detail` says what failed (opening, saving, changing the language), with a sentence for your log, the HTTP status, the server's error code, a relay's request id, the settings to fix, and whether trying again may work. Change that one line in your listener.
+- **V3 relay:** your app can use a Consent Relay your organisation hosts, with no app key and no user details on the phone. Set `apiBaseUrl` to the relay, and after login call `ConsentSdk.shared.setRelaySession(ctx:cv:)` instead of `setUser`, or `setRelaySessionProvider { callback in … }` so the SDK renews an expired session itself. A save whose answer is lost is sent once more and recorded once. Needs a Consent Relay 2.0.0 or newer.
+- On V3 only `apiBaseUrl` and `appKey` are needed, and every other argument of `ConsentConfig(...)` may be left out. The SDK asks which API version your deployment serves on the V3 route (`POST …/v3/…/transport/fetch`); if your backend does not have it yet, pass `apiVersion: .v3`.
+- `ConsentConfig` takes `collectionModeId` and `surfaceTypeId` (from the console's Integrate SDK page), `headers` (extra headers for every request) and `enablePriorState`. `IdentifierType.userId`: your own key for a person with no email or phone.
+- `ConsentSdk.shared.close()`: your app closes the sheet, even a locked one, or calls off one that is still loading.
+- `ConsentError.config` for a setup mistake (it used to be `.generic`): the error card lists every setting to fix. If you `switch` over every `ConsentError` without a `default`, add it.
+- A notice can ask the user to confirm having read it (`require_notice_ack`), and can list each purpose's data elements and channels (`show_purpose_details`), with no change in your app.
+- The compiled core download is about 5.6 MB (5.4 MB in 2.1.0).
+
+---
+
 ## v2.1.0
 
 `ConsentConfig(...)` takes two new last arguments, `continueUrl:` and `apiVersion:`. The 2.0 form still works and leaves both at nil, so apps written for 2.0 build unchanged (see the README's "Upgrading from 2.0").

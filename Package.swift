@@ -15,8 +15,8 @@ let package = Package(
     targets: [
         .binaryTarget(
             name: "ConsentCore",
-            url: "https://consent-manager-sdk.s3.us-east-1.amazonaws.com/ios-sdk/2.1.0/ConsentCore.xcframework.zip",
-            checksum: "31f0d7ae765fd3199a6618899448db7815ee7967182750592a3be63e2c996b3b"
+            url: "https://consent-manager-sdk.s3.us-east-1.amazonaws.com/ios-sdk/2.3.0-beta.1/ConsentCore.xcframework.zip",
+            checksum: "7eae881c609388c78a31c1c729088f0b54e4b02a7b9d544d326039a7be4eac56"
         ),
         .target(name: "ConsentSDK", dependencies: ["ConsentCore"], path: "ios-sdk/Sources/ConsentSDK"),
     ]
